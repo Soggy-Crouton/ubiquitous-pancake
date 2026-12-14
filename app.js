@@ -132,6 +132,7 @@ function showAuth() {
   $("appView").hidden = true;
   $("addButton").hidden = true;
   $("nav").hidden = true;
+  $("accountButton").hidden = true;
 }
 
 async function restoreHousehold() {
@@ -153,6 +154,7 @@ async function restoreHousehold() {
     $("appView").hidden = true;
     $("addButton").hidden = true;
     $("nav").hidden = true;
+    $("accountButton").hidden = true;
     return;
   }
 
@@ -175,6 +177,7 @@ async function restoreHousehold() {
   $("appView").hidden = false;
   $("addButton").hidden = false;
   $("nav").hidden = false;
+  $("accountButton").hidden = false;
   await loadHousehold();
 }
 
@@ -386,36 +389,57 @@ $("authForm").onsubmit = async (event) => {
 $("createForm").onsubmit = async (event) => {
   event.preventDefault();
   const name = $("householdName").value.trim();
+  if (!name) return;
+  const message = $("householdMessage");
+  message.hidden = true;
+  const button = $("createForm").querySelector("button");
+  button.disabled = true;
+  button.textContent = "Creating…";
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
   const joinCode = Array.from(bytes, (byte) => chars[byte % chars.length]).join("");
-  const { data, error } = await client.rpc("create_household", {
-    household_name: name,
-    household_join_code: joinCode
-  });
-  if (error) {
-    toast("Could not create the household.");
-    return;
+  try {
+    const { data, error } = await client.rpc("create_household", {
+      household_name: name,
+      household_join_code: joinCode
+    });
+    if (error) throw error;
+    householdId = data;
+    localStorage.setItem("foodStockHousehold", householdId);
+    await restoreHousehold();
+  } catch (error) {
+    message.hidden = false;
+    message.textContent = `Could not create the household: ${error.message || "Unknown error"}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Create household";
   }
-  householdId = data;
-  localStorage.setItem("foodStockHousehold", householdId);
-  await restoreHousehold();
 };
 
 $("joinForm").onsubmit = async (event) => {
   event.preventDefault();
   const code = $("joinCode").value.trim().toUpperCase();
-  const { data, error } = await client.rpc("join_household", {
-    household_join_code: code
-  });
-  if (error) {
-    toast("That invite code was not found.");
-    return;
+  const message = $("householdMessage");
+  message.hidden = true;
+  const button = $("joinForm").querySelector("button");
+  button.disabled = true;
+  button.textContent = "Joining…";
+  try {
+    const { data, error } = await client.rpc("join_household", {
+      household_join_code: code
+    });
+    if (error) throw error;
+    householdId = data;
+    localStorage.setItem("foodStockHousehold", householdId);
+    await restoreHousehold();
+  } catch (error) {
+    message.hidden = false;
+    message.textContent = `Could not join the household: ${error.message || "Unknown error"}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Join household";
   }
-  householdId = data;
-  localStorage.setItem("foodStockHousehold", householdId);
-  await restoreHousehold();
 };
 
 $("search").oninput = render;

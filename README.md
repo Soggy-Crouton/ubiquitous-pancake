@@ -25,3 +25,14 @@ Open `http://localhost:4173`. For each person to use it remotely, deploy this fo
 - One person creates a household and shares the invite code shown under `•••`.
 - The other person signs in with email and enters that code.
 - Stock, quantities, places, and dates update live for both users.
+
+## If household setup does nothing
+
+The database setup must be run in Supabase **before** creating or joining a household:
+
+1. Open **Supabase → SQL Editor → New query**
+2. Copy all of `supabase-schema.sql`
+3. Click **Run**
+4. Refresh the app and try again
+
+If setup is successful, the app will show household setup errors directly under the heading instead of failing silently.
