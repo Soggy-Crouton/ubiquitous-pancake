@@ -129,6 +129,20 @@ begin
 end;
 $$;
 
+-- Allow the signed-in app to use its RLS-protected tables and functions.
+grant usage on schema public to authenticated;
+grant select on public.households to authenticated;
+grant select on public.household_members to authenticated;
+grant select, insert, update, delete on public.places to authenticated;
+grant select, insert, update, delete on public.items to authenticated;
+
+revoke execute on function public.is_household_member(uuid) from public, anon;
+revoke execute on function public.create_household(text, text) from public, anon;
+revoke execute on function public.join_household(text) from public, anon;
+grant execute on function public.is_household_member(uuid) to authenticated;
+grant execute on function public.create_household(text, text) to authenticated;
+grant execute on function public.join_household(text) to authenticated;
+
 do $$
 begin
   if not exists (
