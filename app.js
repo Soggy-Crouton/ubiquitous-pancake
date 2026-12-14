@@ -1,0 +1,505 @@
+const KINDS = {
+  ready: "Ready to eat",
+  instant: "Instant",
+  raw: "Ingredient",
+  other: "Other"
+};
+const FROZEN_DAYS = 90;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node[key] = value;
+    else if (value === null || value === false) continue;
+    else if (value === true) node.setAttribute(key, "");
+    else if (key === "value" && (tag === "input" || tag === "select")) node.value = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter((child) => child !== null && child !== false));
+  return node;
+};
+
+let client;
+let user;
+let householdId = localStorage.getItem("foodStockHousehold");
+let household;
+let items = [];
+let places = [];
+let tab = "stock";
+let placeFilter = "";
+let kindFilter = "";
+let editing = null;
+let itemChannel;
+let placeChannel;
+
+function isConfigured() {
+  return window.SUPABASE_URL && !window.SUPABASE_URL.includes("YOUR_PROJECT") &&
+    window.SUPABASE_ANON_KEY && !window.SUPABASE_ANON_KEY.includes("YOUR_ANON");
+}
+
+if (!isConfigured()) {
+  $("authMessage").hidden = false;
+  $("authMessage").textContent = "Supabase is not configured yet. Follow the setup instructions in README.md.";
+  $("authForm").querySelector("button").disabled = true;
+} else {
+  client = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+  });
+  initialize();
+}
+
+function today() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function days(a, b) {
+  return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+}
+
+function nice(date) {
+  return new Date(`${date}T12:00`).toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", year: "numeric"
+  });
+}
+
+function toast(message) {
+  $("toast").textContent = message;
+  $("toast").hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { $("toast").hidden = true; }, 4000);
+}
+
+function placeName(id) {
+  return places.find((place) => place.id === id)?.name || "No place";
+}
+
+function left(item) {
+  if (!item.date) return null;
+  if (item.date_type === "useby") return days(today(), item.date);
+  if (item.date_type === "frozen") return FROZEN_DAYS - days(item.date, today());
+  return null;
+}
+
+function dateTag(item) {
+  const remaining = left(item);
+  if (remaining === null || item.qty < 1) return null;
+  if (item.date_type === "useby") {
+    if (remaining < 0) return el("span", { class: "tag bad" }, "Past date");
+    if (remaining <= 7) {
+      return el("span", { class: "tag" }, remaining === 0 ? "Today" : remaining === 1 ? "1 day left" : `${remaining} days left`);
+    }
+  }
+  if (item.date_type === "frozen" && remaining <= 0) {
+    return el("span", { class: "tag" }, "Frozen 3+ months");
+  }
+  return null;
+}
+
+function meta(item, includePlace) {
+  const parts = [];
+  if (includePlace) parts.push(placeName(item.place_id));
+  if (item.spot) parts.push(item.spot);
+  parts.push(KINDS[item.kind] || "Other");
+  if (item.date && item.date_type === "useby") parts.push(`use by ${nice(item.date)}`);
+  if (item.date && item.date_type === "frozen") parts.push(`frozen ${nice(item.date)}`);
+  if (item.unit) parts.push(item.unit);
+  return parts.join(" · ");
+}
+
+const byName = (a, b) => String(a.name).localeCompare(String(b.name));
+const lowItems = () => items
+  .filter((item) => Number(item.min_qty) > 0 && item.qty < Number(item.min_qty))
+  .sort(byName);
+
+async function initialize() {
+  client.auth.onAuthStateChange((_event, session) => {
+    user = session?.user || null;
+    if (user) restoreHousehold();
+    else showAuth();
+  });
+  const { data: { session } } = await client.auth.getSession();
+  user = session?.user || null;
+  if (!user) showAuth();
+  else await restoreHousehold();
+}
+
+function showAuth() {
+  $("authView").hidden = false;
+  $("householdView").hidden = true;
+  $("appView").hidden = true;
+  $("addButton").hidden = true;
+  $("nav").hidden = true;
+}
+
+async function restoreHousehold() {
+  if (!householdId) {
+    const { data, error } = await client
+      .from("household_members")
+      .select("household_id")
+      .eq("user_id", user.id)
+      .limit(1);
+    if (!error && data?.length) {
+      householdId = data[0].household_id;
+      localStorage.setItem("foodStockHousehold", householdId);
+    }
+  }
+
+  if (!householdId) {
+    $("authView").hidden = true;
+    $("householdView").hidden = false;
+    $("appView").hidden = true;
+    $("addButton").hidden = true;
+    $("nav").hidden = true;
+    return;
+  }
+
+  const { data, error } = await client
+    .from("households")
+    .select("*")
+    .eq("id", householdId)
+    .single();
+
+  if (error) {
+    householdId = null;
+    localStorage.removeItem("foodStockHousehold");
+    await restoreHousehold();
+    return;
+  }
+
+  household = data;
+  $("authView").hidden = true;
+  $("householdView").hidden = true;
+  $("appView").hidden = false;
+  $("addButton").hidden = false;
+  $("nav").hidden = false;
+  await loadHousehold();
+}
+
+async function loadHousehold() {
+  await Promise.all([loadPlaces(), loadItems()]);
+  subscribe();
+  render();
+}
+
+async function loadPlaces() {
+  const { data, error } = await client
+    .from("places")
+    .select("*")
+    .eq("household_id", householdId)
+    .order("sort_order", { ascending: true });
+  if (error) throw error;
+  places = data || [];
+}
+
+async function loadItems() {
+  const { data, error } = await client
+    .from("items")
+    .select("*")
+    .eq("household_id", householdId)
+    .order("name", { ascending: true });
+  if (error) throw error;
+  items = data || [];
+}
+
+function subscribe() {
+  if (itemChannel) client.removeChannel(itemChannel);
+  if (placeChannel) client.removeChannel(placeChannel);
+  itemChannel = client.channel(`items:${householdId}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "items", filter: `household_id=eq.${householdId}` }, () => loadItems().then(render))
+    .subscribe();
+  placeChannel = client.channel(`places:${householdId}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "places", filter: `household_id=eq.${householdId}` }, () => loadPlaces().then(render))
+    .subscribe();
+}
+
+function chips(container, options, current, onChange) {
+  container.replaceChildren(...options.map(([value, label]) => {
+    const button = el("button", {
+      "aria-pressed": String(value === current),
+      onclick: () => { onChange(value); render(); }
+    }, label);
+    return button;
+  }));
+}
+
+function itemRow(item, includePlace) {
+  const qty = item.qty;
+  return el("li", { class: qty ? "" : "zero" },
+    el("button", { class: "info", onclick: () => openEditor(item) },
+      el("span", { class: "name" }, item.name),
+      el("span", { class: "meta" }, dateTag(item), meta(item, includePlace))
+    ),
+    el("div", { class: "step" },
+      el("button", { "aria-label": `One less ${item.name}`, onclick: () => changeQty(item, -1) }, "−"),
+      el("b", {}, String(qty)),
+      el("button", { "aria-label": `One more ${item.name}`, onclick: () => changeQty(item, 1) }, "+")
+    )
+  );
+}
+
+async function changeQty(item, delta) {
+  const qty = Math.max(0, item.qty + delta);
+  item.qty = qty;
+  render();
+  const { error } = await client.from("items").update({ qty }).eq("id", item.id);
+  if (error) {
+    await loadItems();
+    render();
+    toast("Could not save the quantity.");
+  }
+}
+
+function render() {
+  if (!household) return;
+  const navItems = [
+    ["stock", "Stock"],
+    ["first", "Eat first"],
+    ["shop", `Shopping${lowItems().length ? ` (${lowItems().length})` : ""}`]
+  ];
+  $("nav").replaceChildren(...navItems.map(([value, label]) => {
+    const button = el("button", { onclick: () => { tab = value; render(); scrollTo(0, 0); } }, label);
+    if (value === tab) button.setAttribute("aria-current", "page");
+    return button;
+  }));
+  $("filters").hidden = tab !== "stock";
+
+  const output = [];
+  if (tab === "stock") {
+    chips($("placeChips"), [["", "All places"], ...places.map((place) => [place.id, place.name])], placeFilter, (value) => { placeFilter = value; });
+    $("placeChips").append(el("button", { onclick: () => { drawPlaces(); $("placesDialog").showModal(); } }, "Edit places"));
+    chips($("kindChips"), [["", "All types"], ...Object.entries(KINDS)], kindFilter, (value) => { kindFilter = value; });
+    const search = $("search").value.trim().toLowerCase();
+    const list = items.filter((item) =>
+      (!placeFilter || item.place_id === placeFilter) &&
+      (!kindFilter || item.kind === kindFilter) &&
+      item.name.toLowerCase().includes(search)
+    );
+
+    if (!items.length) {
+      output.push(el("p", { class: "empty" }, "Nothing here yet. Tap “Add food” and start with one drawer or shelf."));
+    } else if (!list.length) {
+      output.push(el("p", { class: "empty" }, "No food matches."));
+    }
+
+    const known = new Set(places.map((place) => place.id));
+    for (const place of [...places, { id: null, name: "No place" }]) {
+      const group = list.filter((item) => place.id ? item.place_id === place.id : !known.has(item.place_id)).sort(byName);
+      if (group.length) {
+        output.push(
+          el("h2", {}, place.name, el("small", {}, `${group.length} ${group.length === 1 ? "item" : "items"}`)),
+          el("ul", {}, ...group.map((item) => itemRow(item, false)))
+        );
+      }
+    }
+  } else if (tab === "first") {
+    const list = items
+      .filter((item) => item.qty > 0 && left(item) !== null)
+      .sort((a, b) => left(a) - left(b));
+    output.push(el("h2", {}, "Eat these first", el("small", {}, "most urgent on top")));
+    output.push(list.length
+      ? el("ul", {}, ...list.map((item) => itemRow(item, true)))
+      : el("p", { class: "empty" }, "Food with a use-by or frozen date shows up here."));
+  } else {
+    const list = lowItems();
+    output.push(el("h2", {}, "To buy", el("small", {}, "below your minimum")));
+    output.push(list.length ? el("ul", {}, ...list.map((item) =>
+      el("li", {},
+        el("button", { class: "info", onclick: () => openEditor(item) },
+          el("span", { class: "name" }, item.name),
+          el("span", { class: "meta" }, `Buy ${item.min_qty - item.qty} ${item.unit || ""} · have ${item.qty}, keep ${item.min_qty}`)
+        ),
+        el("button", { onclick: () => openEditor(item, true) }, "Bought")
+      )
+    )) : el("p", { class: "empty" }, "Nothing to buy. Items appear when they drop below the minimum you set."));
+  }
+  $("view").replaceChildren(...output);
+}
+
+function openEditor(item = null, bought = false) {
+  editing = item;
+  $("formTitle").textContent = bought ? "Put it away" : item ? "Edit food" : "Add food";
+  $("itemKind").replaceChildren(...Object.entries(KINDS).map(([value, label]) => el("option", { value }, label)));
+  $("itemPlace").replaceChildren(...places.map((place) => el("option", { value: place.id }, place.name)));
+  $("itemName").value = item?.name || "";
+  $("itemKind").value = item?.kind || "ready";
+  $("itemPlace").value = item?.place_id || placeFilter || places[0]?.id || "";
+  $("itemSpot").value = item?.spot || "";
+  $("itemUnit").value = item?.unit || "";
+  $("itemQty").value = bought ? Math.max(item.qty, item.min_qty) : item?.qty ?? 1;
+  $("itemMin").value = item?.min_qty ?? 0;
+  $("dateType").value = item?.date_type || "none";
+  const resetFrozen = bought && item.qty === 0 && item.date_type === "frozen";
+  $("itemDate").value = resetFrozen ? today() : item?.date || "";
+  $("deleteButton").hidden = !item;
+  $("deleteButton").textContent = "Delete";
+  $("editor").showModal();
+}
+
+function drawPlaces() {
+  $("placeList").replaceChildren(...places.map((place) => {
+    const used = items.some((item) => item.place_id === place.id);
+    const input = el("input", { maxlength: "40", "aria-label": "Place name", value: place.name });
+    input.onchange = async () => {
+      const name = input.value.trim();
+      if (!name) { input.value = place.name; return; }
+      const { error } = await client.from("places").update({ name }).eq("id", place.id);
+      if (error) toast("Could not rename the place.");
+    };
+    const remove = el("button", { type: "button", disabled: used }, used ? "In use" : "Remove");
+    remove.onclick = async () => {
+      const { error } = await client.from("places").delete().eq("id", place.id);
+      if (error) toast("Could not remove the place.");
+    };
+    return el("div", { class: "placeRow" }, input, remove);
+  }));
+}
+
+$("authForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const email = $("email").value.trim();
+  const button = $("authForm").querySelector("button");
+  button.disabled = true;
+  button.textContent = "Sending…";
+  $("authMessage").hidden = true;
+  try {
+    const { error } = await client.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.href }
+    });
+    $("authMessage").hidden = false;
+    $("authMessage").textContent = error
+      ? `Sign-in request failed: ${error.message}`
+      : "Check your email for a sign-in link.";
+  } catch (requestError) {
+    $("authMessage").hidden = false;
+    $("authMessage").textContent =
+      `Could not contact Supabase: ${requestError?.message || "Network request failed"}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send sign-in link";
+  }
+};
+
+$("createForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const name = $("householdName").value.trim();
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const joinCode = Array.from(bytes, (byte) => chars[byte % chars.length]).join("");
+  const { data, error } = await client.rpc("create_household", {
+    household_name: name,
+    household_join_code: joinCode
+  });
+  if (error) {
+    toast("Could not create the household.");
+    return;
+  }
+  householdId = data;
+  localStorage.setItem("foodStockHousehold", householdId);
+  await restoreHousehold();
+};
+
+$("joinForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const code = $("joinCode").value.trim().toUpperCase();
+  const { data, error } = await client.rpc("join_household", {
+    household_join_code: code
+  });
+  if (error) {
+    toast("That invite code was not found.");
+    return;
+  }
+  householdId = data;
+  localStorage.setItem("foodStockHousehold", householdId);
+  await restoreHousehold();
+};
+
+$("search").oninput = render;
+$("dateType").onchange = () => {
+  if ($("dateType").value === "frozen" && !$("itemDate").value) {
+    $("itemDate").value = today();
+  }
+};
+$("addButton").onclick = () => openEditor();
+document.querySelectorAll("[data-close]").forEach((button) => {
+  button.onclick = () => button.closest("dialog").close();
+});
+
+$("itemForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const name = $("itemName").value.trim();
+  if (!name) return;
+  const dateType = $("itemDate").value ? $("dateType").value : "none";
+  const values = {
+    household_id: householdId,
+    name,
+    kind: $("itemKind").value,
+    place_id: $("itemPlace").value || null,
+    spot: $("itemSpot").value.trim(),
+    qty: Math.max(0, Math.round(Number($("itemQty").value) || 0)),
+    unit: $("itemUnit").value.trim(),
+    min_qty: Math.max(0, Math.round(Number($("itemMin").value) || 0)),
+    date_type: dateType,
+    date: dateType === "none" ? null : $("itemDate").value
+  };
+
+  $("editor").close();
+  const query = editing
+    ? client.from("items").update(values).eq("id", editing.id)
+    : client.from("items").insert(values);
+  const { error } = await query;
+  if (error) toast("Could not save the food.");
+};
+
+let deleteArmed = false;
+$("deleteButton").onclick = async () => {
+  if (!deleteArmed) {
+    deleteArmed = true;
+    $("deleteButton").textContent = "Tap again to delete";
+    setTimeout(() => {
+      deleteArmed = false;
+      if ($("deleteButton").isConnected) $("deleteButton").textContent = "Delete";
+    }, 4000);
+    return;
+  }
+  const id = editing.id;
+  $("editor").close();
+  deleteArmed = false;
+  const { error } = await client.from("items").delete().eq("id", id);
+  if (error) toast("Could not delete the food.");
+};
+
+$("placeForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const name = $("placeName").value.trim();
+  if (!name) return;
+  $("placeName").value = "";
+  const { error } = await client.from("places").insert({
+    household_id: householdId,
+    name,
+    sort_order: places.length
+  });
+  if (error) toast("Could not add the place.");
+  else await loadPlaces().then(drawPlaces);
+};
+
+$("accountButton").onclick = () => {
+  $("householdInfo").textContent = `Household: ${household?.name || "Your household"}`;
+  $("inviteInfo").textContent = household?.join_code
+    ? `Invite code: ${household.join_code}`
+    : "Invite code unavailable.";
+  $("accountDialog").showModal();
+};
+
+$("signOutButton").onclick = async () => {
+  await client.auth.signOut();
+  householdId = null;
+  household = null;
+  localStorage.removeItem("foodStockHousehold");
+  $("accountDialog").close();
+  showAuth();
+};

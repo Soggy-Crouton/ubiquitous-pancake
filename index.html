@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef3f4">
+  <title>Our food stock</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1><span>Our food stock</span></h1>
+      <button id="accountButton" class="iconButton" type="button" aria-label="Account">•••</button>
+    </header>
+
+    <section id="authView" class="centerCard">
+      <h2>Share one food stock</h2>
+      <p>Sign in with your email. We will send you a secure sign-in link.</p>
+      <form id="authForm" class="stack">
+        <label>Email
+          <input id="email" type="email" required autocomplete="email" placeholder="you@example.com">
+        </label>
+        <button class="primary" type="submit">Send sign-in link</button>
+      </form>
+      <p id="authMessage" class="message" hidden></p>
+    </section>
+
+    <section id="householdView" class="centerCard" hidden>
+      <h2 id="householdTitle">Set up your household</h2>
+      <div id="householdActions" class="stack">
+        <form id="createForm" class="stack">
+          <label>Household name
+            <input id="householdName" required maxlength="60" value="Our home">
+          </label>
+          <button class="primary" type="submit">Create household</button>
+        </form>
+        <div class="divider"><span>or</span></div>
+        <form id="joinForm" class="stack">
+          <label>Invite code
+            <input id="joinCode" required maxlength="12" autocomplete="off" placeholder="AB12CD34">
+          </label>
+          <button type="submit">Join household</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="appView" hidden>
+      <div id="filters">
+        <input id="search" type="search" placeholder="Search, e.g. tuna" aria-label="Search food">
+        <div class="chips" id="placeChips"></div>
+        <div class="chips" id="kindChips"></div>
+      </div>
+      <div id="view"><p class="empty">Loading your stock…</p></div>
+    </section>
+  </main>
+
+  <button id="addButton" class="primary fab" type="button" hidden>+ Add food</button>
+  <nav id="nav" hidden></nav>
+  <div id="toast" role="status" hidden></div>
+
+  <dialog id="editor">
+    <form id="itemForm">
+      <h2 id="formTitle">Add food</h2>
+      <label>Name<input id="itemName" required maxlength="80" autocomplete="off"></label>
+      <div class="two">
+        <label>Type<select id="itemKind"></select></label>
+        <label>Place<select id="itemPlace"></select></label>
+      </div>
+      <label>Drawer or shelf (optional)<input id="itemSpot" maxlength="40" placeholder="e.g. drawer 2"></label>
+      <div class="two">
+        <label>Quantity<input id="itemQty" type="number" min="0" max="9999" step="1" inputmode="numeric" required></label>
+        <label>Unit (optional)<input id="itemUnit" maxlength="20" placeholder="cans, bags, portions"></label>
+      </div>
+      <label>Minimum to keep (0 means never on the shopping list)<input id="itemMin" type="number" min="0" max="9999" step="1" inputmode="numeric"></label>
+      <div class="two">
+        <label>Date type
+          <select id="dateType">
+            <option value="none">No date</option>
+            <option value="useby">Use by / best before</option>
+            <option value="frozen">Frozen on</option>
+          </select>
+        </label>
+        <label>Date<input id="itemDate" type="date"></label>
+      </div>
+      <div class="actions">
+        <button id="deleteButton" type="button" class="danger" hidden>Delete</button>
+        <button type="button" data-close>Cancel</button>
+        <button class="primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="placesDialog">
+    <h2>Freezers and cupboards</h2>
+    <div id="placeList" class="placeList"></div>
+    <form id="placeForm" class="inlineForm">
+      <input id="placeName" maxlength="40" required placeholder="New place">
+      <button type="submit">Add</button>
+    </form>
+    <div class="actions">
+      <button type="button" data-close class="primary">Done</button>
+    </div>
+  </dialog>
+
+  <dialog id="accountDialog">
+    <h2>Household</h2>
+    <p id="householdInfo"></p>
+    <p id="inviteInfo"></p>
+    <div class="actions">
+      <button id="signOutButton" type="button" class="danger">Sign out</button>
+      <button type="button" data-close class="primary">Close</button>
+    </div>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
