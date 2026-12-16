@@ -34,9 +34,13 @@ create table if not exists public.items (
   min_qty integer not null default 0,
   date_type text not null default 'none',
   date date,
+  barcode text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.items
+  add column if not exists barcode text not null default '';
 
 create or replace function public.is_household_member(household uuid)
 returns boolean

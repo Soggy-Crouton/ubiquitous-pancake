@@ -33,6 +33,10 @@ let kindFilter = "";
 let editing = null;
 let itemChannel;
 let placeChannel;
+let barcodePrefill = null;
+let formBarcode = "";
+let scanRunId = 0;
+let scanning = null;
 
 function isConfigured() {
   return window.SUPABASE_URL && !window.SUPABASE_URL.includes("YOUR_PROJECT") &&
@@ -131,6 +135,7 @@ function showAuth() {
   $("householdView").hidden = true;
   $("appView").hidden = true;
   $("addButton").hidden = true;
+  $("scanButton").hidden = true;
   $("nav").hidden = true;
   $("accountButton").hidden = true;
 }
@@ -153,6 +158,7 @@ async function restoreHousehold() {
     $("householdView").hidden = false;
     $("appView").hidden = true;
     $("addButton").hidden = true;
+    $("scanButton").hidden = true;
     $("nav").hidden = true;
     $("accountButton").hidden = true;
     return;
@@ -176,6 +182,7 @@ async function restoreHousehold() {
   $("householdView").hidden = true;
   $("appView").hidden = false;
   $("addButton").hidden = false;
+  $("scanButton").hidden = false;
   $("nav").hidden = false;
   $("accountButton").hidden = false;
   await loadHousehold();
@@ -322,8 +329,19 @@ function render() {
 }
 
 function openEditor(item = null, bought = false) {
+  const prefill = item ? null : barcodePrefill;
+  barcodePrefill = null;
   editing = item;
+  formBarcode = item?.barcode || prefill?.barcode || "";
   $("formTitle").textContent = bought ? "Put it away" : item ? "Edit food" : "Add food";
+  $("barcodeNote").hidden = !prefill;
+  $("barcodeNote").textContent = prefill
+    ? prefill.found
+      ? "Found in Open Food Facts. Check the name, then pick a place and date."
+      : prefill.offline
+        ? "Couldn't reach the product database. Enter a name; this barcode will be saved."
+        : "New barcode. Enter a name and it will be saved for next time."
+    : "";
   $("itemKind").replaceChildren(...Object.entries(KINDS).map(([value, label]) => el("option", { value }, label)));
   $("itemPlace").replaceChildren(...places.map((place) => el("option", { value: place.id }, place.name)));
   $("itemName").value = item?.name || "";
@@ -449,6 +467,42 @@ $("dateType").onchange = () => {
   }
 };
 $("addButton").onclick = () => openEditor();
+$("scanButton").onclick = startBarcodeScan;
+$("liveScanButton").onclick = startBarcodeScan;
+$("scanDialog").addEventListener("close", () => {
+  scanRunId += 1;
+  stopBarcodeScan();
+});
+$("photoScanButton").onclick = () => {
+  stopBarcodeScan();
+  $("photoInput").click();
+};
+$("photoInput").onchange = async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const runId = scanRunId;
+  setScanMessage("Reading the photo…");
+  try {
+    const code = await decodeBarcodeFile(file);
+    if (runId !== scanRunId) return;
+    if (code) handleBarcode(code);
+    else setScanMessage("No barcode found. Try a closer photo in good light, or type the number.");
+  } catch {
+    if (runId === scanRunId) {
+      setScanMessage("Couldn't read the photo. Try another image or type the barcode number.");
+    }
+  }
+};
+$("barcodeForm").onsubmit = (event) => {
+  event.preventDefault();
+  const code = $("barcodeInput").value.replace(/\s/g, "");
+  if (!validBarcode(code)) {
+    setScanMessage("That number doesn't look right. Check every digit (8, 12 or 13 digits).");
+    return;
+  }
+  handleBarcode(code);
+};
 document.querySelectorAll("[data-close]").forEach((button) => {
   button.onclick = () => button.closest("dialog").close();
 });
@@ -468,7 +522,8 @@ $("itemForm").onsubmit = async (event) => {
     unit: $("itemUnit").value.trim(),
     min_qty: Math.max(0, Math.round(Number($("itemMin").value) || 0)),
     date_type: dateType,
-    date: dateType === "none" ? null : $("itemDate").value
+    date: dateType === "none" ? null : $("itemDate").value,
+    barcode: formBarcode
   };
 
   $("editor").close();
@@ -527,3 +582,235 @@ $("signOutButton").onclick = async () => {
   $("accountDialog").close();
   showAuth();
 };
+
+function validBarcode(code) {
+  if (!/^(\d{8}|\d{12,13})$/.test(code)) return false;
+  const digits = [...code].map(Number);
+  const checkDigit = digits.pop();
+  let sum = 0;
+  digits.reverse().forEach((digit, index) => {
+    sum += digit * (index % 2 ? 1 : 3);
+  });
+  return (10 - sum % 10) % 10 === checkDigit;
+}
+
+function normalizedBarcode(code) {
+  return String(code || "").replace(/^0+/, "");
+}
+
+function setScanMessage(message) {
+  $("scanMessage").textContent = message;
+}
+
+function cameraError(error) {
+  setScanMessage(error?.name === "NotAllowedError"
+    ? "Camera access is blocked. Allow it for this site, or type the number below."
+    : error?.message === "Could not load barcode scanning support."
+      ? "Couldn't load the scanner. Check your connection or type the barcode number."
+      : "Couldn't start the camera. Type the number below or take a photo.");
+}
+
+function stopBarcodeScan() {
+  if (scanning) {
+    scanning.stop();
+    scanning = null;
+  }
+}
+
+async function supportedBarcodeFormats() {
+  if (!("BarcodeDetector" in window) || !BarcodeDetector.getSupportedFormats) return [];
+  try {
+    const supported = await BarcodeDetector.getSupportedFormats();
+    return ["ean_13", "ean_8", "upc_a"].filter((format) => supported.includes(format));
+  } catch {
+    return [];
+  }
+}
+
+function loadZXing() {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+    script.onload = () => window.ZXing
+      ? resolve()
+      : reject(new Error("Could not load barcode scanning support."));
+    script.onerror = () => reject(new Error("Could not load barcode scanning support."));
+    document.head.append(script);
+  });
+}
+
+async function startBarcodeScan() {
+  const runId = ++scanRunId;
+  stopBarcodeScan();
+  setScanMessage("Starting the camera…");
+  if (!$("scanDialog").open) $("scanDialog").showModal();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setScanMessage("Camera access isn't available here. Type the number or take a photo.");
+    return;
+  }
+
+  try {
+    const formats = await supportedBarcodeFormats();
+    if (runId !== scanRunId || !$("scanDialog").open) return;
+    if (formats.length) await startNativeBarcodeScan(formats, runId);
+    else {
+      await loadZXing();
+      if (runId === scanRunId && $("scanDialog").open) startZXingBarcodeScan();
+    }
+  } catch (error) {
+    if (runId === scanRunId) cameraError(error);
+  }
+}
+
+async function startNativeBarcodeScan(formats, runId) {
+  const detector = new BarcodeDetector({ formats });
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: "environment" } },
+    audio: false
+  });
+  if (runId !== scanRunId || !$("scanDialog").open) {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  const video = $("scannerVideo");
+  let live = true;
+  video.srcObject = stream;
+  scanning = {
+    stop() {
+      live = false;
+      stream.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
+  };
+  try {
+    await video.play();
+  } catch (error) {
+    stopBarcodeScan();
+    throw error;
+  }
+
+  let lastScan = 0;
+  const tick = async (time) => {
+    if (!live) return;
+    if (time - lastScan > 160) {
+      lastScan = time;
+      try {
+        const results = await detector.detect(video);
+        if (!live) return;
+        const code = results.map((result) => result.rawValue).find(validBarcode);
+        if (code) {
+          live = false;
+          handleBarcode(code);
+          return;
+        }
+      } catch {
+        // The next animation frame may succeed once the camera has settled.
+      }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  setScanMessage("Point the camera at the barcode.");
+}
+
+function startZXingBarcodeScan() {
+  const reader = new ZXing.BrowserMultiFormatReader();
+  let live = true;
+  scanning = { stop() { live = false; reader.reset(); } };
+  reader.decodeFromConstraints(
+    { video: { facingMode: { ideal: "environment" } }, audio: false },
+    $("scannerVideo"),
+    (result) => {
+      if (!live || !result) return;
+      const code = result.getText();
+      if (validBarcode(code)) {
+        live = false;
+        handleBarcode(code);
+      }
+    }
+  ).catch((error) => {
+    stopBarcodeScan();
+    cameraError(error);
+  });
+  setScanMessage("Point the camera at the barcode.");
+}
+
+async function decodeBarcodeFile(file) {
+  const formats = await supportedBarcodeFormats();
+  if (formats.length) {
+    const detector = new BarcodeDetector({ formats });
+    const bitmap = await createImageBitmap(file);
+    try {
+      const results = await detector.detect(bitmap);
+      return results.map((result) => result.rawValue).find(validBarcode) || null;
+    } finally {
+      bitmap.close();
+    }
+  }
+  await loadZXing();
+  const url = URL.createObjectURL(file);
+  try {
+    const result = await new ZXing.BrowserMultiFormatReader().decodeFromImageUrl(url);
+    const code = result.getText();
+    return validBarcode(code) ? code : null;
+  } catch (error) {
+    if (error?.name === "NotFoundException") return null;
+    throw error;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function lookupBarcode(code) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const response = await fetch(
+      `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,generic_name,brands,quantity,categories_tags`,
+      { signal: controller.signal }
+    );
+    const result = await response.json();
+    if (result.status !== 1 || !result.product) return { found: false };
+    const product = result.product;
+    const baseName = (product.product_name || product.generic_name || "").trim();
+    if (!baseName) return { found: false };
+    const brand = (product.brands || "").split(",")[0].trim();
+    const quantity = (product.quantity || "").trim();
+    const categories = product.categories_tags || [];
+    const kind = categories.some((tag) => /frozen|ready-meal|prepared-meal/.test(tag))
+      ? "ready"
+      : categories.some((tag) => /instant/.test(tag)) ? "instant" : "raw";
+    let name = baseName;
+    if (brand && !baseName.toLowerCase().includes(brand.toLowerCase())) name += ` (${brand})`;
+    if (quantity) name += `, ${quantity}`;
+    return { found: true, name: name.slice(0, 80), kind };
+  } catch {
+    return { found: false, offline: true };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function handleBarcode(code) {
+  const runId = ++scanRunId;
+  stopBarcodeScan();
+  if (navigator.vibrate) navigator.vibrate(60);
+  const existing = items.find((item) =>
+    item.barcode && normalizedBarcode(item.barcode) === normalizedBarcode(code)
+  );
+  if (existing) {
+    $("scanDialog").close();
+    openEditor(existing);
+    $("itemQty").value = existing.qty + 1;
+    $("formTitle").textContent = `Add another: ${existing.name}`;
+    return;
+  }
+
+  setScanMessage(`Looking up ${code}…`);
+  const result = await lookupBarcode(code);
+  if (runId !== scanRunId) return;
+  $("scanDialog").close();
+  barcodePrefill = { barcode: code, ...result };
+  openEditor();
+}

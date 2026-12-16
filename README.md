@@ -12,6 +12,9 @@ A mobile-friendly shared inventory for a freezer, fridge, pantry, and cupboards.
 4. Copy the project URL and anon/publishable key from **Project Settings -> API**.
 5. Put them in `config.js`.
 
+If the database was already set up, run the updated `supabase-schema.sql` again
+to add the barcode column used by the scanner.
+
 ## Run locally
 
 ```bash
@@ -25,6 +28,9 @@ Open `http://localhost:4173`. For each person to use it remotely, deploy this fo
 - One person creates a household and shares the invite code shown under `•••`.
 - The other person signs in with email and enters that code.
 - Stock, quantities, places, and dates update live for both users.
+- Scan a product barcode to look it up and save it with an item. On phones, camera
+  scanning requires a secure app URL (HTTPS) and camera permission; typing the
+  barcode remains available if camera access is unavailable.
 
 ## If household setup does nothing
 

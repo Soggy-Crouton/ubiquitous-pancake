@@ -59,13 +59,17 @@
     </section>
   </main>
 
-  <button id="addButton" class="primary fab" type="button" hidden>+ Add food</button>
+  <div class="fabs">
+    <button id="scanButton" class="fab" type="button" hidden>Scan barcode</button>
+    <button id="addButton" class="primary fab" type="button" hidden>+ Add food</button>
+  </div>
   <nav id="nav" hidden></nav>
   <div id="toast" role="status" hidden></div>
 
   <dialog id="editor">
     <form id="itemForm">
       <h2 id="formTitle">Add food</h2>
+      <p id="barcodeNote" class="message" hidden></p>
       <label>Name<input id="itemName" required maxlength="80" autocomplete="off"></label>
       <div class="two">
         <label>Type<select id="itemKind"></select></label>
@@ -114,6 +118,24 @@
     <div class="actions">
       <button id="signOutButton" type="button" class="danger">Sign out</button>
       <button type="button" data-close class="primary">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="scanDialog">
+    <h2>Scan a barcode</h2>
+    <div class="cam"><video id="scannerVideo" playsinline muted></video></div>
+    <p id="scanMessage" class="meta" role="status" aria-live="polite"></p>
+    <form id="barcodeForm" class="stack">
+      <label>Or type the number under the barcode
+        <input id="barcodeInput" inputmode="numeric" maxlength="14" autocomplete="off" placeholder="e.g. 5449000000996">
+      </label>
+      <button type="submit">Look up</button>
+    </form>
+    <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
+    <div class="actions">
+      <button id="liveScanButton" type="button">Live camera</button>
+      <button id="photoScanButton" type="button">Take a photo</button>
+      <button type="button" data-close class="primary">Cancel</button>
     </div>
   </dialog>
 
